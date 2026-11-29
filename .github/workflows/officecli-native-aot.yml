@@ -1,0 +1,100 @@
+name: Build OfficeCLI Native AOT
+
+on:
+  workflow_dispatch:
+    inputs:
+      officecli_ref:
+        description: 'OfficeCLI tag, branch or commit (use the same commit as your local build)'
+        required: true
+        default: main
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      OFFICECLI_SKIP_UPDATE: '1'
+      OFFICECLI_NO_AUTO_INSTALL: '1'
+      OFFICECLI_NO_AUTO_RESIDENT: '1'
+    steps:
+      - name: Fetch OfficeCLI source
+        env:
+          OFFICECLI_REF: ${{ inputs.officecli_ref }}
+        run: |
+          set -euo pipefail
+          git init OfficeCLI
+          git -C OfficeCLI remote add origin https://github.com/iOfficeAI/OfficeCLI.git
+          git -C OfficeCLI fetch --depth=1 origin "$OFFICECLI_REF"
+          git -C OfficeCLI checkout --detach FETCH_HEAD
+          git -C OfficeCLI rev-parse HEAD
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang zlib1g-dev libicu74 libssl3t64
+          free -h
+          df -h .
+          dotnet --info
+
+      - name: Publish linux-x64 Native AOT
+        working-directory: OfficeCLI
+        run: |
+          set -euo pipefail
+          dotnet publish src/officecli/officecli.csproj \
+            -c Release -r linux-x64 \
+            -p:PublishAot=true \
+            -p:PublishSingleFile=false \
+            -p:IlcSingleThreaded=true \
+            -p:IlcUseServerGc=false \
+            -m:1 -o "$GITHUB_WORKSPACE/publish-aot" \
+            2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+
+      - name: Package binary and build metadata
+        run: |
+          set -euo pipefail
+          mkdir -p artifact
+          git -C OfficeCLI rev-parse HEAD > artifact/SOURCE_COMMIT.txt
+          dotnet --info > artifact/DOTNET_INFO.txt
+          file publish-aot/officecli | tee artifact/FILE.txt
+          ldd publish-aot/officecli | tee artifact/LDD.txt
+          tar -czf artifact/officecli-linux-x64-aot.tar.gz -C publish-aot .
+          (cd artifact && sha256sum officecli-linux-x64-aot.tar.gz > SHA256SUMS)
+
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          bin="$GITHUB_WORKSPACE/publish-aot/officecli"
+          timeout 30s "$bin" --version
+          mkdir -p "$RUNNER_TEMP/officecli-test"
+          for ext in docx xlsx pptx; do
+            f="$RUNNER_TEMP/officecli-test/test.$ext"
+            timeout 30s "$bin" create "$f"
+            test -s "$f"
+            unzip -tq "$f"
+          done
+
+      - name: Upload compiled binary
+        if: ${{ !cancelled() && hashFiles('artifact/officecli-linux-x64-aot.tar.gz') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: officecli-linux-x64-aot
+          path: artifact/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build log
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: officecli-build-log
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 14
