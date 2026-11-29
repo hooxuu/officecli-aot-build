@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 60
 
     env:
@@ -49,11 +49,12 @@ jobs:
           sudo apt-get install -y \
             clang \
             zlib1g-dev \
-            libicu74 \
-            libssl3t64
-
+            libicu70 \
+            libssl3
+      
           free -h
           df -h .
+          ldd --version
           dotnet --info
 
       - name: Publish linux-x64 Native AOT
